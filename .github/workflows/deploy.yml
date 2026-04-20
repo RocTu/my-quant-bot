@@ -1,0 +1,74 @@
+# .github/workflows/deploy.yml
+# 触发条件：push 到 main 分支时自动构建并推送 Docker 镜像
+
+name: Build & Push Docker Image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      # 只有这些文件变化时才触发，避免改 README 也重新构建
+      - "**.py"
+      - "requirements.txt"
+      - "Dockerfile"
+      - ".github/workflows/deploy.yml"
+
+jobs:
+  build-and-push:
+    name: Build Image & Push to Docker Hub
+    runs-on: ubuntu-latest
+
+    steps:
+      # Step 1: 检出代码
+      - name: ⬇️ Checkout repository
+        uses: actions/checkout@v4
+
+      # Step 2: 设置 QEMU（支持多平台构建，例如 ARM/Apple Silicon 云服务器）
+      - name: 🔧 Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      # Step 3: 初始化 Docker Buildx（支持缓存与多平台）
+      - name: 🔧 Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Step 4: 登录 Docker Hub
+      # 🔐 DOCKERHUB_USERNAME 和 DOCKERHUB_TOKEN 需在 GitHub Repo 的
+      #    Settings → Secrets and variables → Actions 中配置
+      - name: 🔐 Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}   # 使用 Access Token，非密码
+
+      # Step 5: 提取 Git 元数据（自动生成镜像标签）
+      - name: 🏷️ Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/ai-swing-bot
+          tags: |
+            # 最新提交的短 SHA，例如 sha-a1b2c3d
+            type=sha,prefix=sha-,format=short
+            # main 分支自动打 latest 标签
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      # Step 6: 构建并推送（使用 GitHub Actions 缓存加速二次构建）
+      - name: 🚀 Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          # 同时构建 amd64（服务器）和 arm64（Apple Silicon/部分云）
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha          # 从 GitHub Actions 缓存读取
+          cache-to: type=gha,mode=max   # 写入缓存，下次构建更快
+
+      # Step 7: 输出构建摘要
+      - name: 📋 Build Summary
+        run: |
+          echo "### ✅ Docker Image Pushed!" >> $GITHUB_STEP_SUMMARY
+          echo "**Tags:**" >> $GITHUB_STEP_SUMMARY
+          echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
